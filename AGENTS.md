@@ -31,7 +31,7 @@ After running, restart the sender — the HTTPS server will serve `/pyodide/` to
 - `receiver-core.js` — pure frame parsing/reassembly, shared by the page and the Node test. Keep it DOM-free.
 - `receiver.html` — markup and styles only.
 - `receiver-ui.js` — camera loop, scan state, history, cancel modal.
-- `runner.js` — offline code runner panel (Python via Pyodide, JS/HTML via iframe sandbox).
+- `runner.js` — Compiler tab: offline code runner (Python via Pyodide, JS/HTML via iframe sandbox).
 - `receiver-worker.js` — off-thread QR decoder.
 - `jsqr.min.js` — vendored minified library, do not edit.
 - `pyodide/` — vendored Pyodide runtime (~25 MB, gitignored). Created by `setup_pyodide.py`.

@@ -9,8 +9,14 @@
   const diag = document.getElementById("diag");
   const metaLabel = document.getElementById("meta");
   const saveButton = document.getElementById("save");
-  const runButton = document.getElementById("run-code");
+  const openCompilerButton = document.getElementById("open-compiler");
   const cancelButton = document.getElementById("cancel");
+  const tabReceive = document.getElementById("tab-receive");
+  const tabCompiler = document.getElementById("tab-compiler");
+  const tabHistory = document.getElementById("tab-history");
+  const tabReceiveBtn = document.getElementById("tab-btn-receive");
+  const tabCompilerBtn = document.getElementById("tab-btn-compiler");
+  const tabHistoryBtn = document.getElementById("tab-btn-history");
   const camSelect = document.getElementById("cam");
   const resSelect = document.getElementById("res");
   const refocusBtn = document.getElementById("refocus");
@@ -23,6 +29,21 @@
   const modalCancelBtn = document.getElementById("modal-cancel-btn");
   const historyList = document.getElementById("history-list");
   const historyEmpty = document.getElementById("history-empty");
+
+  function switchTab(which) {
+    const panes = { receive: tabReceive, compiler: tabCompiler, history: tabHistory };
+    const buttons = { receive: tabReceiveBtn, compiler: tabCompilerBtn, history: tabHistoryBtn };
+    for (const name of Object.keys(panes)) {
+      panes[name].hidden = name !== which;
+      buttons[name].classList.toggle("active", name === which);
+      buttons[name].setAttribute("aria-selected", String(name === which));
+    }
+    if (which === "history") tabHistoryBtn.classList.remove("has-new");
+  }
+  window.QAreTabs = { switchTab };
+  tabReceiveBtn.addEventListener("click", () => switchTab("receive"));
+  tabCompilerBtn.addEventListener("click", () => switchTab("compiler"));
+  tabHistoryBtn.addEventListener("click", () => switchTab("history"));
 
   const state = QRCore.createSession();
   const useRvfc = typeof video.requestVideoFrameCallback === "function";
@@ -354,9 +375,10 @@
     try {
       const assembled = QRCore.assemble(state);
       let bytes = assembled.bytes;
+      const wasCompressed = assembled.compressed;
 
       // Decompress if the sender flagged zlib compression
-      if (assembled.compressed) {
+      if (wasCompressed) {
         try {
           bytes = await QRCore.zlibDecompress(bytes);
         } catch (e) {
@@ -376,11 +398,11 @@
         return;
       }
       result = { name: assembled.name, bytes };
-      status.textContent = `Verified. Ready to save ${result.name}.`;
+      const note = wasCompressed ? ", compressed transfer" : "";
+      status.textContent = `Verified (${bytes.length.toLocaleString()} B${note}). Ready to save ${result.name}.`;
       saveButton.disabled = false;
       cancelButton.disabled = false;
-      // Show Run button only for supported code files
-      runButton.disabled = !Runner.isSupported(result.name);
+      openCompilerButton.hidden = !Runner.isSupported(result.name);
     } catch (error) {
       status.textContent = "FAILED: " + error.message + " — rescan the stream.";
     }
@@ -393,7 +415,7 @@
     resetTransfer();
   });
 
-  runButton.addEventListener("click", () => {
+  openCompilerButton.addEventListener("click", () => {
     if (!result) return;
     Runner.open(result.name, result.bytes);
   });
@@ -456,7 +478,7 @@
     bar.max = 1;
     metaLabel.textContent = "No metadata scanned";
     saveButton.disabled = true;
-    runButton.disabled = true;
+    openCompilerButton.hidden = true;
     cancelButton.disabled = true;
     status.textContent = "Ready. Scan the META QR to start a new transfer.";
   }
@@ -465,6 +487,7 @@
     const entry = { name: file.name, size: file.bytes.length, bytes: file.bytes, time: new Date() };
     history.unshift(entry);
     renderHistory();
+    if (tabHistory.hidden) tabHistoryBtn.classList.add("has-new");
   }
 
   function renderHistory() {

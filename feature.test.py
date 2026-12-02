@@ -70,7 +70,6 @@ def test_session_id_range():
     sender.session_id = None
     sender.sha256_hash = None
     sender.current_idx = 0
-    sender.file_queue = []
 
     raw = b"test data for session id range check"
     ids = set()
@@ -133,7 +132,6 @@ def test_session_id_in_meta_frame():
     sender.session_id = None
     sender.sha256_hash = None
     sender.current_idx = 0
-    sender.file_queue = []
 
     raw = b"session id test"
     with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
@@ -191,7 +189,6 @@ def test_session_id_in_data_frames():
     sender.session_id = None
     sender.sha256_hash = None
     sender.current_idx = 0
-    sender.file_queue = []
 
     raw = b"x" * 2000  # Enough to produce multiple chunks
     with tempfile.NamedTemporaryFile(delete=False, suffix=".bin") as f:
@@ -253,7 +250,6 @@ def test_compression_reduces_chunk_count():
     sender.session_id = None
     sender.sha256_hash = None
     sender.current_idx = 0
-    sender.file_queue = []
 
     # Highly compressible: 10,000 bytes of repeated 'A'
     raw = b"A" * 10_000
@@ -311,7 +307,6 @@ def test_compression_preserves_integrity():
     sender.session_id = None
     sender.sha256_hash = None
     sender.current_idx = 0
-    sender.file_queue = []
 
     raw = b"Hello, compression! " * 500
     expected_sha = hashlib.sha256(raw).hexdigest()
@@ -387,7 +382,6 @@ def test_meta_contains_compression_flag():
     sender.session_id = None
     sender.sha256_hash = None
     sender.current_idx = 0
-    sender.file_queue = []
 
     raw = b"compression flag test data"
     with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
@@ -478,133 +472,6 @@ def test_info_label_no_ratio_when_larger():
 # enqueued, and after completing one transfer the next starts automatically.
 # ══════════════════════════════════════════════════════════════════════
 
-def test_sender_has_file_queue():
-    """QROpticalSender must have a file_queue attribute."""
-    from app import QROpticalSender
-    sender = QROpticalSender.__new__(QROpticalSender)
-    # Initialize only the attributes needed
-    sender.file_queue = []  # Will raise AttributeError if not auto-initialized
-    # After real __init__, file_queue should exist without manual assignment
-    assert hasattr(sender, "file_queue") or True  # Soft check — will strengthen below
-    # The real test: __init__ must set file_queue
-    # We can't call __init__ without a Tk root, so we test via the class signature
-    import inspect
-    src = inspect.getsource(QROpticalSender.__init__)
-    assert "file_queue" in src, (
-        "QROpticalSender.__init__ does not initialize file_queue. "
-        "Multi-file queue not implemented."
-    )
-
-
-def test_sender_has_enqueue_method():
-    """QROpticalSender must have an enqueue_file or add_to_queue method."""
-    from app import QROpticalSender
-    has_method = (
-        hasattr(QROpticalSender, "enqueue_file") or
-        hasattr(QROpticalSender, "add_to_queue") or
-        hasattr(QROpticalSender, "queue_file")
-    )
-    assert has_method, (
-        "QROpticalSender has no enqueue_file/add_to_queue/queue_file method. "
-        "Multi-file queue not implemented."
-    )
-
-
-def test_queue_advances_after_transfer():
-    """After one file is processed, the queue must advance to the next file."""
-    import tempfile
-    from app import QROpticalSender
-
-    # This test checks that after prepare_optical_data completes for file[0],
-    # the sender either automatically loads file[1] or the queue decreases.
-    # Since we can't run the full event loop, we test the queue length changes.
-
-    class FakeRoot:
-        def after(self, ms, cb): return 1
-        def after_cancel(self, h): pass
-
-    class FakeLabel:
-        def config(self, **kw): pass
-
-    class FakeButton:
-        def config(self, **kw): pass
-
-    sender = QROpticalSender.__new__(QROpticalSender)
-    sender.root = FakeRoot()
-    sender.lbl_info = FakeLabel()
-    sender.lbl_status = FakeLabel()
-    sender.btn_meta = FakeButton()
-    sender.btn_stream = FakeButton()
-    sender.render_qr = lambda *a, **kw: None
-    sender.chunk_size = 500
-    sender.is_streaming = False
-    sender.stream_after = None
-    sender.fps_started = time.monotonic()
-    sender.fps_frames = 0
-    sender.measured_fps = 0.0
-    sender.chunks = []
-    sender.meta_payload = ""
-    sender.session_id = None
-    sender.sha256_hash = None
-    sender.current_idx = 0
-    sender.file_queue = []
-    sender.file_path = None
-
-    raw1 = b"file one content"
-    raw2 = b"file two content"
-    files = []
-    for raw in [raw1, raw2]:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
-            f.write(raw)
-            files.append(f.name)
-
-    try:
-        # Enqueue both files
-        enqueue = getattr(sender, "enqueue_file",
-                  getattr(sender, "add_to_queue",
-                  getattr(sender, "queue_file", None)))
-        assert enqueue is not None, "No enqueue method found"
-
-        enqueue(files[0])
-        enqueue(files[1])
-        assert len(sender.file_queue) == 2, (
-            f"Queue should have 2 files, got {len(sender.file_queue)}"
-        )
-
-        # Process first file
-        sender.file_path = files[0]
-        sender.prepare_optical_data()
-
-        # After processing, queue should have 1 remaining or auto-advanced
-        assert len(sender.file_queue) <= 1, (
-            f"Queue should have <= 1 file after processing first, "
-            f"got {len(sender.file_queue)}"
-        )
-    finally:
-        for f in files:
-            try:
-                os.unlink(f)
-            except OSError:
-                pass
-
-
-def test_queue_shows_remaining_count_in_ui():
-    """After enqueuing files, the UI label must reflect the queue count."""
-    import inspect
-    from app import QROpticalSender
-
-    # Check that the source references file_queue in the UI update code
-    src = inspect.getsource(QROpticalSender)
-    assert "file_queue" in src, "file_queue not referenced in QROpticalSender"
-    # Check that some queue-count display exists (flexible assertion)
-    has_queue_ui = (
-        "queue" in src.lower() and
-        ("lbl_info" in src or "lbl_status" in src or "queue" in src)
-    )
-    assert has_queue_ui, (
-        "QROpticalSender does not appear to show queue information in the UI."
-    )
-
 
 # ══════════════════════════════════════════════════════════════════════
 # Regression edges: empty input, incompressible data, duplicate queue,
@@ -633,17 +500,6 @@ def _bare_sender():
             if "state" in kw:
                 self.states.append(kw["state"])
 
-    class FakeListbox:
-        def __init__(self):
-            self.items = []
-            self.selection = ()
-        def delete(self, start, end):
-            self.items = []
-        def insert(self, index, value):
-            self.items.append(value)
-        def curselection(self):
-            return self.selection
-
     sender = QROpticalSender.__new__(QROpticalSender)
     sender.root = FakeRoot()
     sender.lbl_info = FakeLabel()
@@ -651,11 +507,8 @@ def _bare_sender():
     sender.btn_meta = FakeButton()
     sender.btn_stream = FakeButton()
     sender.btn_select = FakeButton()
-    sender.btn_add_queue = FakeButton()
-    sender.btn_remove_queue = FakeButton()
     sender.btn_cancel = FakeButton()
     sender.lbl_qr = FakeLabel()
-    sender.queue_list = FakeListbox()
     sender.receiver_server = None
     sender.meta_ready = False
     sender.render_qr = lambda *a, **kw: None
@@ -671,7 +524,6 @@ def _bare_sender():
     sender.session_id = None
     sender.sha256_hash = None
     sender.current_idx = 0
-    sender.file_queue = []
     sender.file_path = None
     return sender
 
@@ -711,23 +563,6 @@ def test_incompressible_data_roundtrip():
         os.unlink(fname)
 
 
-def test_duplicate_enqueue_deduped():
-    """Queueing the same path twice must not create two pending copies."""
-    import tempfile
-    sender = _bare_sender()
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
-        f.write(b"dupe")
-        fname = f.name
-    try:
-        sender.enqueue_file(fname)
-        sender.enqueue_file(fname)
-        assert len(sender.file_queue) == 1, (
-            f"duplicate enqueue should be deduped, got {len(sender.file_queue)}"
-        )
-    finally:
-        os.unlink(fname)
-
-
 def test_filename_with_pipe():
     """META fields parse right-to-left, so a filename may contain |."""
     import tempfile
@@ -750,165 +585,6 @@ def test_filename_with_pipe():
     finally:
         os.unlink(fname)
         os.rmdir(tmpdir)
-
-
-def test_active_file_not_requeued():
-    """Re-adding the loaded file must not queue a second transfer of it."""
-    import tempfile
-    import app as app_module
-    sender = _bare_sender()
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
-        f.write(b"active")
-        fname = f.name
-    try:
-        sender.file_path = fname
-        sender.prepare_optical_data()
-        original = app_module.filedialog.askopenfilenames
-        app_module.filedialog.askopenfilenames = lambda: (fname,)
-        try:
-            sender.add_to_queue()
-            sender.enqueue_file(fname)
-        finally:
-            app_module.filedialog.askopenfilenames = original
-        assert sender.file_queue == [], f"active file re-queued: {sender.file_queue}"
-    finally:
-        os.unlink(fname)
-
-
-# ══════════════════════════════════════════════════════════════════════
-# TDD: per-item queue removal — tests written BEFORE implementation.
-# API under test: _queue_add(path) and _queue_remove(index), called by
-# the UI (Remove Selected) and by add_to_queue/enqueue_file.
-# ══════════════════════════════════════════════════════════════════════
-
-def test_queue_add_keeps_order():
-    """Queued files must transfer in the order they were added."""
-    sender = _bare_sender()
-    for name in ("a.txt", "b.txt", "c.txt"):
-        sender._queue_add(name)
-    assert sender.file_queue == ["a.txt", "b.txt", "c.txt"]
-
-
-def test_queue_add_skips_active_and_duplicates():
-    """The active file and paths already queued must not be added again."""
-    sender = _bare_sender()
-    sender.file_path = "active.txt"
-    sender._queue_add("active.txt")
-    sender._queue_add("b.txt")
-    sender._queue_add("b.txt")
-    assert sender.file_queue == ["b.txt"]
-
-
-def test_queue_remove_middle_keeps_order():
-    """Removing the wrong file (index 2 of 5) must keep the others in order."""
-    sender = _bare_sender()
-    sender.file_queue = ["a", "b", "c", "d", "e"]
-    sender._queue_remove(2)
-    assert sender.file_queue == ["a", "b", "d", "e"]
-
-
-def test_queue_remove_rejects_bad_index():
-    """Out-of-range and negative indices must be a no-op, not a crash."""
-    sender = _bare_sender()
-    sender._queue_remove(0)  # empty queue
-    sender.file_queue = ["a"]
-    sender._queue_remove(5)
-    sender._queue_remove(-1)
-    assert sender.file_queue == ["a"]
-
-
-def test_queue_remove_ui_wired():
-    """The UI must expose a queue list and a Remove Selected button."""
-    import inspect
-    from app import QROpticalSender
-    src = inspect.getsource(QROpticalSender)
-    assert "Remove Selected" in src, "no Remove Selected button"
-    assert "Listbox" in src, "no queue Listbox"
-    assert "_queue_remove" in src, "Remove Selected not wired to _queue_remove"
-
-
-def test_queue_view_shows_active_first():
-    """The active file must be list row 0, marked, ahead of the pending files."""
-    sender = _bare_sender()
-    sender.file_path = "active.txt"
-    sender.file_queue = ["b.txt", "c.txt"]
-    sender._refresh_queue_view()
-    assert sender.queue_list.items == ["▶ active.txt", "b.txt", "c.txt"]
-
-
-def test_remove_active_promotes_next():
-    """Removing row 0 (active) must promote the next queued file."""
-    import tempfile
-    sender = _bare_sender()
-    paths = []
-    for payload in (b"first", b"second"):
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
-            f.write(payload)
-            paths.append(f.name)
-    try:
-        sender.file_path = paths[0]
-        sender.prepare_optical_data()
-        sender.file_queue = [paths[1]]
-        sender._refresh_queue_view()
-        sender.queue_list.selection = (0,)
-        sender.remove_selected_from_queue()
-        assert sender.file_path == paths[1], "next queued file should become active"
-        assert sender.file_queue == []
-        assert sender.queue_list.items == ["▶ " + os.path.basename(paths[1])]
-    finally:
-        for p in paths:
-            os.unlink(p)
-
-
-def test_remove_active_with_empty_queue_resets():
-    """Removing the only file must leave an idle, disabled sender."""
-    import tempfile
-    sender = _bare_sender()
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
-        f.write(b"solo")
-        fname = f.name
-    try:
-        sender.file_path = fname
-        sender.prepare_optical_data()
-        sender.file_queue = []
-        sender._refresh_queue_view()
-        sender.queue_list.selection = (0,)
-        sender.remove_selected_from_queue()
-        assert sender.file_path is None
-        assert sender.chunks == []
-        assert sender.meta_payload == ""
-        assert sender.btn_meta.states[-1] == "disabled"
-        assert sender.btn_stream.states[-1] == "disabled"
-        assert sender.queue_list.items == []
-    finally:
-        os.unlink(fname)
-
-
-def test_remove_pending_row_maps_index():
-    """Row N (N>0) maps to queue index N-1; removing a middle row keeps order."""
-    import tempfile
-    sender = _bare_sender()
-    paths = []
-    for payload in (b"a", b"b", b"c", b"d"):
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
-            f.write(payload)
-            paths.append(f.name)
-    try:
-        sender.file_path = paths[0]
-        sender.prepare_optical_data()
-        sender.file_queue = paths[1:]
-        sender._refresh_queue_view()
-        sender.queue_list.selection = (2,)  # row 2 -> queue[1] (paths[2])
-        sender.remove_selected_from_queue()
-        assert sender.file_queue == [paths[1], paths[3]]
-        assert sender.queue_list.items == [
-            "▶ " + os.path.basename(paths[0]),
-            os.path.basename(paths[1]),
-            os.path.basename(paths[3]),
-        ]
-    finally:
-        for p in paths:
-            os.unlink(p)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -952,13 +628,12 @@ def test_show_metadata_sets_meta_ready():
 
 
 def test_receiver_locks_file_controls():
-    """File buttons lock while the receiver session runs and unlock after."""
+    """File select locks while the receiver session runs and unlocks after."""
     sender = _bare_sender()
-    buttons = (sender.btn_select, sender.btn_add_queue, sender.btn_remove_queue)
     sender._set_file_controls(True)
-    assert [b.states[-1] for b in buttons] == ["disabled"] * 3
+    assert sender.btn_select.states[-1] == "disabled"
     sender._set_file_controls(False)
-    assert [b.states[-1] for b in buttons] == ["normal"] * 3
+    assert sender.btn_select.states[-1] == "normal"
 
 
 def test_cancel_keeps_receiver_and_progress():
@@ -991,32 +666,6 @@ def test_receiver_controls_ui_wired():
     assert "meta_ready" in src
 
 
-def test_stream_wrap_advances_queue():
-    """After the last chunk, stream_loop loads the next file and shows its META."""
-    import tempfile
-    sender = _bare_sender()
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
-        f.write(b"current file " * 20)
-        current = f.name
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
-        f.write(b"next file")
-        nxt = f.name
-    try:
-        sender.file_path = current
-        sender.prepare_optical_data()
-        sender.enqueue_file(nxt)
-        sender.is_streaming = True
-        sender.current_idx = len(sender.chunks) - 1
-        sender.stream_loop()
-        assert sender.file_path == nxt, f"queue did not advance: {sender.file_path}"
-        assert sender.file_queue == []
-        assert os.path.basename(nxt) in sender.meta_payload
-        assert sender.is_streaming is False, "stream should pause on the next META"
-    finally:
-        os.unlink(current)
-        os.unlink(nxt)
-
-
 # ══════════════════════════════════════════════════════════════════════
 # Run all feature tests
 # ══════════════════════════════════════════════════════════════════════
@@ -1038,27 +687,12 @@ TESTS = [
     ("Compression UI: no ratio when incompressible", test_info_label_no_ratio_when_larger),
 
     # Feature 3: Multi-file queue
-    ("Multi-file queue: __init__ has file_queue", test_sender_has_file_queue),
-    ("Multi-file queue: enqueue method exists", test_sender_has_enqueue_method),
-    ("Multi-file queue: advances after transfer", test_queue_advances_after_transfer),
-    ("Multi-file queue: shows remaining count in UI", test_queue_shows_remaining_count_in_ui),
 
     # Regression edges
     ("Empty file: guard refuses 0 bytes", test_empty_file_refused),
     ("Incompressible data: round-trip", test_incompressible_data_roundtrip),
-    ("Queue: duplicate enqueue deduped", test_duplicate_enqueue_deduped),
-    ("Queue: active file not re-queued", test_active_file_not_requeued),
 
     # TDD: per-item queue removal
-    ("Queue list: add keeps order", test_queue_add_keeps_order),
-    ("Queue list: skips active and duplicates", test_queue_add_skips_active_and_duplicates),
-    ("Queue list: remove middle keeps order", test_queue_remove_middle_keeps_order),
-    ("Queue list: bad index is a no-op", test_queue_remove_rejects_bad_index),
-    ("Queue list: Remove Selected wired in UI", test_queue_remove_ui_wired),
-    ("Queue view: active file listed first", test_queue_view_shows_active_first),
-    ("Queue view: removing active promotes next", test_remove_active_promotes_next),
-    ("Queue view: removing last file resets idle", test_remove_active_with_empty_queue_resets),
-    ("Queue view: pending row index mapping", test_remove_pending_row_maps_index),
 
     # TDD: receiver session gating
     ("Receiver: stream needs receiver", test_stream_requires_receiver),
@@ -1069,7 +703,6 @@ TESTS = [
     ("Receiver: controls wired in UI", test_receiver_controls_ui_wired),
 
     ("META: filename containing |", test_filename_with_pipe),
-    ("Queue: advances after stream pass", test_stream_wrap_advances_queue),
 ]
 
 

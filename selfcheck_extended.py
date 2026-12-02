@@ -256,6 +256,50 @@ def test_pyodide_filename_safety():
 
 
 # ══════════════════════════════════════════════════════════════════════
+# 7b. ReceiverHandler HTTP HEAD — runner.js probes pyodide with HEAD
+# ══════════════════════════════════════════════════════════════════════
+
+def test_pyodide_http_head():
+    """HEAD must work for /pyodide/* and receiver assets; runner.js uses HEAD."""
+    import http.server
+    import threading
+    import urllib.request
+
+    class H(ReceiverHandler):
+        root = ReceiverHandler.root
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/pyodide/pyodide.js", method="HEAD")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            assert r.status == 200, r.status
+            assert "javascript" in r.headers.get("Content-Type", "")
+            assert "immutable" in r.headers.get("Cache-Control", "")
+            assert int(r.headers.get("Content-Length", "0")) > 0
+            assert r.read() == b"", "HEAD must not include a body"
+
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/receiver-core.js", method="HEAD")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            assert r.status == 200
+            assert "javascript" in r.headers.get("Content-Type", "")
+            assert r.read() == b""
+
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/pyodide/pyodide.js", method="GET")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            data = r.read()
+            assert r.status == 200
+            assert len(data) == int(r.headers.get("Content-Length", "0"))
+            assert len(data) > 1000
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    print("  pyodide HTTP HEAD: OK")
+
+
+# ══════════════════════════════════════════════════════════════════════
 # 8. qr_image — scale invariant for various data lengths
 # ══════════════════════════════════════════════════════════════════════
 
@@ -337,7 +381,6 @@ def test_prepare_optical_data_chunking():
     sender.session_id = None
     sender.sha256_hash = None
     sender.current_idx = 0
-    sender.file_queue = []
 
     # Test with a known payload
     for size in [1, 499, 500, 501, 1000, 10000]:
@@ -414,7 +457,6 @@ def test_stream_loop_index_wrap():
     sender.fps_frames = 0
     sender.measured_fps = 0.0
     sender.stream_after = None
-    sender.file_queue = []
     sender.stream_loop()
     # After processing index 2 (last), must wrap to 0
     assert sender.current_idx == 0, f"index should wrap to 0, got {sender.current_idx}"
@@ -447,7 +489,6 @@ def test_stream_loop_render_time_clamped():
     sender.fps_frames = 0
     sender.measured_fps = 0.0
     sender.stream_after = None
-    sender.file_queue = []
 
     # Make render_qr artificially slow (sleeps longer than fps_delay)
     def slow_render(data):
@@ -512,7 +553,6 @@ def test_meta_frame_format():
     sender.session_id = None
     sender.sha256_hash = None
     sender.current_idx = 0
-    sender.file_queue = []
 
     raw = b"hello world test data"
     with tempfile.NamedTemporaryFile(delete=False, suffix=".txt",
@@ -564,6 +604,7 @@ def run():
         test_normalize,
         test_asset_for_security,
         test_pyodide_filename_safety,
+        test_pyodide_http_head,
         test_qr_image_scale_invariant,
         test_prepare_optical_data_chunking,
         test_stream_loop_index_wrap,

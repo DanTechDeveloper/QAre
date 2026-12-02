@@ -103,7 +103,13 @@ class ReceiverHandler(http.server.BaseHTTPRequestHandler):
         # Unknown paths get the receiver page; no user input ever reaches open().
         return cls.routes.get(cls.normalize(path)) or "receiver.html"
 
+    def do_HEAD(self):
+        self._serve(head=True)
+
     def do_GET(self):
+        self._serve(head=False)
+
+    def _serve(self, head=False):
         path = self.normalize(self.path)
         ReceiverHandler.last_path = path
         print(f"[receiver] {self.path} -> {path}")
@@ -117,8 +123,6 @@ class ReceiverHandler(http.server.BaseHTTPRequestHandler):
                 pyodide_path = os.path.join(self.root, "pyodide", filename)
                 if os.path.isfile(pyodide_path):
                     try:
-                        with open(pyodide_path, "rb") as handle:
-                            data = handle.read()
                         ext = filename.rsplit(".", 1)[-1].lower()
                         ctypes_map = {
                             "js":   "application/javascript",
@@ -127,13 +131,16 @@ class ReceiverHandler(http.server.BaseHTTPRequestHandler):
                             "json": "application/json",
                         }
                         ctype = ctypes_map.get(ext, "application/octet-stream")
+                        size = os.path.getsize(pyodide_path)
                         self.send_response(200)
                         self.send_header("Content-Type", ctype)
-                        self.send_header("Content-Length", str(len(data)))
+                        self.send_header("Content-Length", str(size))
                         # Pyodide files are versioned — cache them aggressively.
                         self.send_header("Cache-Control", "public, max-age=31536000, immutable")
                         self.end_headers()
-                        self.wfile.write(data)
+                        if not head:
+                            with open(pyodide_path, "rb") as handle:
+                                self.wfile.write(handle.read())
                         return
                     except OSError:
                         pass
@@ -141,19 +148,24 @@ class ReceiverHandler(http.server.BaseHTTPRequestHandler):
             return
 
         name = self.routes.get(path) or "receiver.html"
+        file_path = os.path.join(self.root, name)
         try:
-            with open(os.path.join(self.root, name), "rb") as handle:
-                data = handle.read()
+            size = os.path.getsize(file_path)
         except OSError:
             self.send_error(404)
             return
         ctype = "text/html" if name.endswith(".html") else "application/javascript"
         self.send_response(200)
         self.send_header("Content-Type", ctype + "; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Length", str(size))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(data)
+        if not head:
+            try:
+                with open(file_path, "rb") as handle:
+                    self.wfile.write(handle.read())
+            except OSError:
+                return
 
     def log_message(self, fmt, *args):
         pass
@@ -165,8 +177,8 @@ class QROpticalSender:
 
     def __init__(self, root):
         self.root = root
-        self.root.title("QR Code Optical Transfer - SENDER")
-        self.root.geometry("550x800")
+        self.root.title("QAre - SENDER")
+        self.root.geometry("900x560")
         self.root.configure(bg="#1e1e1e")
 
         # Transfer State Variables
@@ -187,86 +199,93 @@ class QROpticalSender:
         self.receiver_server = None
         self.meta_ready = False  # META re-shown after the receiver started
         self.receiver_dir = None
-        self.file_queue = []  # Pending files for sequential transfer
 
         self.setup_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def setup_ui(self):
         # Header
-        tk.Label(self.root, text="QR CODE OPTICAL TRANSFER", font=("Arial", 16, "bold"),
-                 bg="#1e1e1e", fg="#00ffcc").pack(pady=10)
+        header = tk.Frame(self.root, bg="#1e1e1e")
+        header.pack(fill="x", padx=16, pady=(10, 6))
+        tk.Label(header, text="QAre", font=("Arial", 18, "bold"),
+                 bg="#1e1e1e", fg="#00ffcc").pack(side="left")
+        tk.Label(header, text="sender", font=("Arial", 10),
+                 bg="#1e1e1e", fg="#888888").pack(side="left", padx=(8, 0), pady=(6, 0))
 
-        # File Selection Buttons
-        select_frame = tk.Frame(self.root, bg="#1e1e1e")
-        select_frame.pack(pady=5)
-        self.btn_select = tk.Button(select_frame, text="1. Select File", font=("Arial", 11, "bold"),
-                                    bg="#007acc", fg="white", command=self.select_file, width=18, pady=5)
-        self.btn_select.pack(side="left", padx=3)
-        self.btn_add_queue = tk.Button(select_frame, text="+ Add to Queue", font=("Arial", 10, "bold"),
-                                       bg="#444444", fg="white", command=self.add_to_queue, width=14, pady=5)
-        self.btn_add_queue.pack(side="left", padx=3)
-        self.btn_remove_queue = tk.Button(select_frame, text="Remove Selected", font=("Arial", 10),
-                                          bg="#444444", fg="white", command=self.remove_selected_from_queue,
-                                          width=14, pady=5)
-        self.btn_remove_queue.pack(side="left", padx=3)
+        content = tk.Frame(self.root, bg="#1e1e1e")
+        content.pack(fill="both", expand=True, padx=16, pady=(0, 12))
+        content.columnconfigure(0, weight=1, uniform="col")
+        content.columnconfigure(1, weight=1, uniform="col")
+        content.rowconfigure(0, weight=1)
 
-        # File Info Label
-        self.lbl_info = tk.Label(self.root, text="No file selected", font=("Arial", 10),
-                                 bg="#1e1e1e", fg="#cccccc", justify="center")
-        self.lbl_info.pack(pady=5)
+        left = tk.Frame(content, bg="#1e1e1e")
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        right = tk.Frame(content, bg="#1e1e1e")
+        right.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
 
-        # Pending queue — separate from the active file
-        self.queue_list = tk.Listbox(self.root, height=4, exportselection=False,
-                                     bg="#2a2a2a", fg="#cccccc",
-                                     selectbackground="#007acc", highlightthickness=0)
-        self.queue_list.pack(fill="x", padx=20)
+        # ── Left: file / controls ──
+        tk.Label(left, text="FILE", font=("Arial", 9, "bold"),
+                 bg="#1e1e1e", fg="#888888").pack(anchor="w")
+        select_frame = tk.Frame(left, bg="#1e1e1e")
+        select_frame.pack(fill="x", pady=(4, 8))
+        self.btn_select = tk.Button(select_frame, text="Select File", font=("Arial", 10, "bold"),
+                                    bg="#007acc", fg="white", command=self.select_file, width=14, pady=4)
+        self.btn_select.pack(side="left", padx=(0, 4))
 
-        # QR Display Canvas / Label (White background for high contrast scanning)
-        self.qr_frame = tk.Frame(self.root, bg="white", width=360, height=360)
-        self.qr_frame.pack(pady=10)
-        self.qr_frame.pack_propagate(False)
+        self.lbl_info = tk.Label(left, text="No file selected", font=("Arial", 10),
+                                 bg="#1e1e1e", fg="#cccccc", justify="left",
+                                 anchor="w", wraplength=400)
+        self.lbl_info.pack(fill="x", pady=(0, 10))
 
-        self.lbl_qr = tk.Label(self.qr_frame, bg="white", text="QR Code will appear here")
-        self.lbl_qr.pack(expand=True)
-
-        # Status Label (Shows Metadata or Chunk Progress)
-        self.lbl_status = tk.Label(self.root, text="Status: IDLE", font=("Arial", 12, "bold"),
-                                   bg="#1e1e1e", fg="#ffcc00", wraplength=520, justify="center")
-        self.lbl_status.pack(pady=5)
-
-        # Speed Control Slider
-        speed_frame = tk.Frame(self.root, bg="#1e1e1e")
-        speed_frame.pack(pady=5)
-        tk.Label(speed_frame, text="Frame Delay (ms):", bg="#1e1e1e", fg="white").pack(side="left")
+        tk.Label(left, text="TRANSFER", font=("Arial", 9, "bold"),
+                 bg="#1e1e1e", fg="#888888").pack(anchor="w")
+        speed_frame = tk.Frame(left, bg="#1e1e1e")
+        speed_frame.pack(fill="x", pady=(4, 10))
+        tk.Label(speed_frame, text="Frame delay (ms)", bg="#1e1e1e", fg="#cccccc",
+                 font=("Arial", 9)).pack(anchor="w")
         self.speed_slider = tk.Scale(speed_frame, from_=30, to=500, orient="horizontal",
                                      bg="#1e1e1e", fg="white", highlightthickness=0,
-                                     command=self.update_speed)
+                                     troughcolor="#333333", command=self.update_speed)
         self.speed_slider.set(self.fps_delay)
-        self.speed_slider.pack(side="left", padx=10)
+        self.speed_slider.pack(fill="x")
 
-        # Receiver (hotspot + local HTTPS server)
-        receiver_frame = tk.Frame(self.root, bg="#1e1e1e")
-        receiver_frame.pack(pady=5)
-        self.btn_receiver = tk.Button(receiver_frame, text="Start Receiver / Hotspot", font=("Arial", 11, "bold"),
-                                      bg="#6f42c1", fg="white", command=self.toggle_receiver, width=22, pady=5)
-        self.btn_receiver.pack(side="left", padx=3)
+        tk.Label(left, text="RECEIVER", font=("Arial", 9, "bold"),
+                 bg="#1e1e1e", fg="#888888").pack(anchor="w")
+        receiver_frame = tk.Frame(left, bg="#1e1e1e")
+        receiver_frame.pack(fill="x", pady=(4, 0))
+        self.btn_receiver = tk.Button(receiver_frame, text="Start Receiver / Hotspot", font=("Arial", 10, "bold"),
+                                      bg="#6f42c1", fg="white", command=self.toggle_receiver, pady=5)
+        self.btn_receiver.pack(side="left", fill="x", expand=True, padx=(0, 4))
         self.btn_cancel = tk.Button(receiver_frame, text="Cancel Transfer", font=("Arial", 10),
                                     bg="#444444", fg="white", state="disabled",
-                                    command=self.cancel_transfer, width=14, pady=5)
-        self.btn_cancel.pack(side="left", padx=3)
+                                    command=self.cancel_transfer, pady=5)
+        self.btn_cancel.pack(side="left", fill="x", expand=True, padx=(4, 0))
 
-        # Action Buttons
-        btn_frame = tk.Frame(self.root, bg="#1e1e1e")
-        btn_frame.pack(pady=10)
+        # ── Right: QR / status / actions ──
+        qr_shell = tk.Frame(right, bg="#1e1e1e")
+        qr_shell.pack(expand=True)
+        self.qr_frame = tk.Frame(qr_shell, bg="white", width=360, height=360)
+        self.qr_frame.pack()
+        self.qr_frame.pack_propagate(False)
 
+        self.lbl_qr = tk.Label(self.qr_frame, bg="white", text="QR Code will appear here",
+                               fg="#555555")
+        self.lbl_qr.pack(expand=True)
+
+        self.lbl_status = tk.Label(right, text="Status: IDLE", font=("Arial", 11, "bold"),
+                                   bg="#1e1e1e", fg="#ffcc00", wraplength=420, justify="center")
+        self.lbl_status.pack(pady=(12, 8))
+
+        btn_frame = tk.Frame(right, bg="#1e1e1e")
+        btn_frame.pack(pady=(0, 4))
         self.btn_meta = tk.Button(btn_frame, text="Show Metadata QR", font=("Arial", 10, "bold"),
-                                  bg="#444444", fg="white", state="disabled", command=self.show_metadata)
-        self.btn_meta.pack(side="left", padx=5)
-
+                                  bg="#444444", fg="white", state="disabled",
+                                  command=self.show_metadata, width=18, pady=5)
+        self.btn_meta.pack(side="left", padx=4)
         self.btn_stream = tk.Button(btn_frame, text="Start Optical Stream", font=("Arial", 10, "bold"),
-                                    bg="#28a745", fg="white", state="disabled", command=self.toggle_stream)
-        self.btn_stream.pack(side="left", padx=5)
+                                    bg="#28a745", fg="white", state="disabled",
+                                    command=self.toggle_stream, width=18, pady=5)
+        self.btn_stream.pack(side="left", padx=4)
 
     def update_speed(self, val):
         self.fps_delay = int(val)
@@ -281,121 +300,24 @@ class QROpticalSender:
         self.is_streaming = False
         self.cancel_stream_timer()
         self.btn_stream.config(text="Start Optical Stream", bg="#28a745")
-        self.file_queue.clear()
         self.file_path = path
         self.prepare_optical_data()
-        self._refresh_queue_view()
-
-    def add_to_queue(self):
-        """Add one or more files to the transfer queue without starting immediately."""
-        paths = filedialog.askopenfilenames()
-        if not paths:
-            return
-        for p in paths:
-            self._queue_add(p)
-        # If nothing is loaded yet, load the first queued file now
-        if not self.chunks and self.file_queue:
-            self.file_path = self.file_queue.pop(0)
-            self.prepare_optical_data()
-        else:
-            self._update_queue_label()
-        self._refresh_queue_view()
-
-    def enqueue_file(self, path):
-        """Programmatically add a file path to the queue (used by tests)."""
-        self._queue_add(path)
-
-    def _queue_add(self, path):
-        """Queue a path unless it is the active file or already pending."""
-        if path != self.file_path and path not in self.file_queue:
-            self.file_queue.append(path)
-
-    def _queue_remove(self, index):
-        """Drop one pending path by list index; bad indices are ignored."""
-        if 0 <= index < len(self.file_queue):
-            del self.file_queue[index]
-
-    def _refresh_queue_view(self):
-        """Mirror the active file (row 0) and pending queue into the Listbox."""
-        self.queue_list.delete(0, "end")
-        if self.file_path:
-            self.queue_list.insert("end", "▶ " + os.path.basename(self.file_path))
-        for path in self.file_queue:
-            self.queue_list.insert("end", os.path.basename(path))
 
     def _set_file_controls(self, locked):
-        state = "disabled" if locked else "normal"
-        for button in (self.btn_select, self.btn_add_queue, self.btn_remove_queue):
-            button.config(state=state)
+        self.btn_select.config(state="disabled" if locked else "normal")
 
-    def remove_selected_from_queue(self):
-        selection = self.queue_list.curselection()
-        if not selection:
-            return
-        row = selection[0]
-        if self.file_path and row == 0:
-            self._remove_active()
-            return
-        self._queue_remove(row - (1 if self.file_path else 0))
-        self._refresh_queue_view()
-        if self.chunks:
-            self._update_queue_label()
-
-    def _remove_active(self):
-        """Drop the active file, promoting the next queued one or going idle."""
-        self.is_streaming = False
-        self.cancel_stream_timer()
-        self.file_path = None
-        self.chunks = []
-        self.meta_payload = ""
-        self.session_id = None
-        self.sha256_hash = None
-        self.btn_meta.config(state="disabled")
-        self.btn_stream.config(state="disabled", text="Start Optical Stream", bg="#28a745")
-        self.lbl_qr.config(image="", text="QR Code will appear here")
-        self.lbl_status.config(text="Status: IDLE", fg="#ffcc00")
-        if self.file_queue:
-            self.file_path = self.file_queue.pop(0)
-            self.prepare_optical_data()
-        else:
-            self.lbl_info.config(text="No file selected")
-        self._refresh_queue_view()
-
-    def _update_queue_label(self):
-        name = os.path.basename(self.file_path or "")
-        if not name:
-            self.lbl_info.config(text="No file selected")
-            return
-        queued = len(self.file_queue)
-        note = f" | {queued} more in queue" if queued else ""
-        if not self.chunks:
-            self.lbl_info.config(text=f"File: {name}{note}")
-            return
-        self.lbl_info.config(text=self._file_info_text(note))
-
-    def _file_info_text(self, note=""):
+    def _file_info_text(self):
         size = os.path.getsize(self.file_path)
         ratio = ""
         if 0 < self.compressed_size < size:
             ratio = f", {size / self.compressed_size:.0f}x smaller"
         return (f"File: {os.path.basename(self.file_path)} ({size:,} → "
                 f"{self.compressed_size:,} bytes{ratio})\n"
-                f"Session: {self.session_id} | Frames: {len(self.chunks)}{note}")
-
-    def _advance_queue(self):
-        """Load the next file from the queue if available."""
-        if self.file_queue:
-            self.file_path = self.file_queue.pop(0)
-            self.prepare_optical_data()
-            self._refresh_queue_view()
+                f"Session: {self.session_id} | Frames: {len(self.chunks)}")
 
     def prepare_optical_data(self):
         filename = os.path.basename(self.file_path)
         file_size = os.path.getsize(self.file_path)
-
-        # The active file must not also sit in the pending queue.
-        if self.file_path in self.file_queue:
-            self.file_queue.remove(self.file_path)
 
         # 1. Read binary & calculate SHA-256 on original bytes
         with open(self.file_path, "rb") as f:
@@ -439,9 +361,7 @@ class QROpticalSender:
         self.meta_payload = f"META|{self.session_id}|{filename}|{file_size}|{total_chunks}|{sha256_hash}|z"
 
         # Update UI
-        queued = len(self.file_queue)
-        queue_note = f" | {queued} more in queue" if queued else ""
-        self.lbl_info.config(text=self._file_info_text(queue_note))
+        self.lbl_info.config(text=self._file_info_text())
         self.btn_meta.config(state="normal")
         self.show_metadata()
 
@@ -515,11 +435,6 @@ class QROpticalSender:
 
         # Loop back to 0 when reaching the end
         self.current_idx = (self.current_idx + 1) % total
-
-        # One pass done: show the next file's META so the phone starts a new session.
-        if self.current_idx == 0 and self.file_queue:
-            self._advance_queue()
-            return
 
         # Keep the configured delay as the real frame period, not render time + delay.
         self.stream_after = self.root.after(max(1, int(self.fps_delay - render_ms)), self.stream_loop)

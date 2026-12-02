@@ -4,9 +4,8 @@
              .html (preview iframe, instant, no dependencies),
              .mjs  (same as .js).
    Public API:
-     Runner.open(filename, bytes)  — open/populate the panel
+     Runner.open(filename, bytes)  — open/populate the compiler tab
      Runner.isSupported(filename)  — true if the extension is runnable
-     Runner.closePanel()           — hide the panel
 */
 const Runner = (function () {
   "use strict";
@@ -17,6 +16,22 @@ const Runner = (function () {
     mjs:  "javascript",
     html: "html",
   };
+
+  const EXT = { python: "py", javascript: "js", html: "html" };
+
+  const STARTER = {
+    python: 'print("hello from QAre")\n',
+    javascript: 'console.log("hello from QAre");\n',
+    html: '<!doctype html>\n<h1>Hello from QAre</h1>\n',
+  };
+
+  const NAMES = {
+    python: "scratch.py",
+    javascript: "scratch.js",
+    html: "scratch.html",
+  };
+
+  const drafts = QRCore.createDraftStore(STARTER, NAMES);
 
   // Served locally by app.py from the ./pyodide/ directory — fully offline.
   const PYODIDE_LOCAL_JS    = "/pyodide/pyodide.js";
@@ -63,8 +78,7 @@ const Runner = (function () {
   let outputEl      = null;
   let runBtn        = null;
   let dlBtn         = null;
-  let closeBtn      = null;
-  let langLabel     = null;
+  let langSelect    = null;
   let filenameLabel = null;
   let previewFrame  = null;
 
@@ -81,9 +95,9 @@ const Runner = (function () {
         display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
         background: #111; padding: 6px 10px;
       }
-      #runner-lang {
-        font-size: 11px; color: #00ffcc; text-transform: uppercase;
-        letter-spacing: .06em; font-weight: bold; margin-right: 2px;
+      #runner-lang-select {
+        background: #222; color: #00ffcc; border: 1px solid #444;
+        font-size: 11px; text-transform: uppercase; padding: 3px 4px;
       }
       #runner-filename {
         flex: 1; font-size: 11px; color: #888;
@@ -99,13 +113,9 @@ const Runner = (function () {
         background: #007acc; color: #fff; border: 0; cursor: pointer;
         white-space: nowrap;
       }
-      #runner-close {
-        font-size: 15px; padding: 2px 8px;
-        background: transparent; color: #aaa; border: 1px solid #444; cursor: pointer;
-      }
       #runner-editor {
         width: 100%; box-sizing: border-box;
-        min-height: 140px; max-height: 320px;
+        min-height: 45vh; max-height: 60vh;
         background: #111; color: #ddd;
         font-family: monospace; font-size: 13px;
         border: none; border-top: 1px solid #333; border-bottom: 1px solid #333;
@@ -135,14 +145,16 @@ const Runner = (function () {
 
     panelEl = document.createElement("div");
     panelEl.id = "runner-panel";
-    panelEl.hidden = true;
     panelEl.innerHTML = `
       <div id="runner-header">
-        <span id="runner-lang">—</span>
+        <select id="runner-lang-select" aria-label="Language">
+          <option value="python">Python</option>
+          <option value="javascript">JavaScript</option>
+          <option value="html">HTML</option>
+        </select>
         <span id="runner-filename"></span>
+        <button id="runner-dl" title="Download code">↓ Download</button>
         <button id="runner-run">▶ Run</button>
-        <button id="runner-dl">↓ Download</button>
-        <button id="runner-close">✕</button>
       </div>
       <textarea id="runner-editor" spellcheck="false" autocorrect="off" autocapitalize="off"></textarea>
       <div id="runner-warnings" hidden></div>
@@ -150,26 +162,27 @@ const Runner = (function () {
       <div id="runner-output">Output will appear here.</div>
     `;
 
-    const hist = document.getElementById("history-section");
-    if (hist) hist.parentNode.insertBefore(panelEl, hist);
-    else document.body.appendChild(panelEl);
+    const host = document.getElementById("tab-compiler");
+    (host || document.body).appendChild(panelEl);
 
     editorEl      = document.getElementById("runner-editor");
     warningEl     = document.getElementById("runner-warnings");
     outputEl      = document.getElementById("runner-output");
     runBtn        = document.getElementById("runner-run");
     dlBtn         = document.getElementById("runner-dl");
-    closeBtn      = document.getElementById("runner-close");
-    langLabel     = document.getElementById("runner-lang");
+    langSelect    = document.getElementById("runner-lang-select");
     filenameLabel = document.getElementById("runner-filename");
     previewFrame  = document.getElementById("runner-preview");
 
     runBtn.addEventListener("click", onRunClick);
     dlBtn.addEventListener("click", downloadEdited);
-    closeBtn.addEventListener("click", closePanel);
+    langSelect.addEventListener("change", () => setLanguage(langSelect.value));
 
-    // Re-validate live as user edits
-    editorEl.addEventListener("input", () => showWarnings(currentLang, editorEl.value));
+    // Keep the active language's draft and warnings in sync as the user types
+    editorEl.addEventListener("input", () => {
+      drafts.save(currentLang, editorEl.value);
+      showWarnings(currentLang, editorEl.value);
+    });
   }
 
   /* ── State ──────────────────────────────────────────────────────── */
@@ -178,7 +191,7 @@ const Runner = (function () {
   let pyodide         = null;
   let pyodideLoading  = false;
   let pyodideReady    = false;
-  let pyodideAvailable = null; // null = unknown, true/false after check
+  let pyodideStatus   = null; // null | 'ok' | 'missing' | 'unreachable'
 
   /* ── Public API ─────────────────────────────────────────────────── */
   function isSupported(filename) {
@@ -192,11 +205,7 @@ const Runner = (function () {
     if (!lang) return false;
 
     if (!panelEl) buildPanel();
-
-    currentLang     = lang;
-    currentFilename = filename;
-    langLabel.textContent     = lang;
-    filenameLabel.textContent = filename;
+    if (drafts.isEdited(lang) && !confirm("Replace the code in the editor?")) return false;
 
     // Decode bytes → text
     let text = "";
@@ -206,28 +215,27 @@ const Runner = (function () {
       text = new TextDecoder("latin1").decode(bytes);
     }
 
+    currentLang = lang;
+    drafts.save(lang, text);
+    drafts.setName(lang, filename);
+    currentFilename = filename;
+    langSelect.value          = lang;
+    filenameLabel.textContent = filename;
     editorEl.value = text;
     showWarnings(lang, text);
     setOutput("Output will appear here.", false);
     previewFrame.hidden = true;
     previewFrame.srcdoc = "";
     runBtn.disabled = false;
-    panelEl.hidden  = false;
-    panelEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (window.QAreTabs) window.QAreTabs.switchTab("compiler");
 
     // Pre-warm Pyodide immediately in background.
     // JS and HTML need nothing — they run instantly.
     if (lang === "python" && !pyodideReady && !pyodideLoading) {
-      checkPyodideAvailable().then((available) => {
-        if (!available) {
-          setOutput(
-            "⚠ Python runtime not found.\n" +
-            "Run setup_pyodide.py on the laptop first:\n\n" +
-            "    python setup_pyodide.py\n\n" +
-            "Then restart the sender. This downloads ~25 MB once and works offline forever after.",
-            true
-          );
-          runBtn.disabled = true;
+      checkPyodideAvailable().then((status) => {
+        if (status !== "ok") {
+          setOutput(QRCore.pyodideProbeError(status), true);
+          runBtn.disabled = (status === "missing");
           return;
         }
         setOutput("Pre-loading Python runtime…", false);
@@ -242,8 +250,17 @@ const Runner = (function () {
     return true;
   }
 
-  function closePanel() {
-    if (panelEl) panelEl.hidden = true;
+  function setLanguage(lang) {
+    if (currentLang) drafts.save(currentLang, editorEl.value);
+    currentLang = lang;
+    langSelect.value = lang;
+    editorEl.value = drafts.codeFor(lang);
+    currentFilename = drafts.nameFor(lang) || ("scratch." + (EXT[lang] || "txt"));
+    filenameLabel.textContent = currentFilename;
+    showWarnings(lang, editorEl.value);
+    setOutput("Output will appear here.", false);
+    previewFrame.hidden = true;
+    previewFrame.srcdoc = "";
   }
 
   /* ── Warnings ───────────────────────────────────────────────────── */
@@ -260,11 +277,18 @@ const Runner = (function () {
 
   /* ── Download edited ────────────────────────────────────────────── */
   function downloadEdited() {
-    if (!currentFilename) return;
+    const ext = EXT[currentLang] || "txt";
+    const input = prompt("Save as", currentFilename || ("scratch." + ext));
+    if (input === null) return;
+    const name = QRCore.safeFilename(input, ext);
+    drafts.save(currentLang, editorEl.value);
+    drafts.setName(currentLang, name);
+    currentFilename = name;
+    filenameLabel.textContent = name;
     const blob = new Blob([editorEl.value], { type: "text/plain; charset=utf-8" });
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement("a");
-    a.href = url; a.download = currentFilename; a.click();
+    a.href = url; a.download = name; a.click();
     URL.revokeObjectURL(url);
   }
 
@@ -290,27 +314,23 @@ const Runner = (function () {
 
   /* ── Python (Pyodide — local, fully offline) ────────────────────── */
   async function checkPyodideAvailable() {
-    if (pyodideAvailable !== null) return pyodideAvailable;
+    if (pyodideStatus === "ok" || pyodideStatus === "missing") return pyodideStatus;
     try {
       const res = await fetch(PYODIDE_LOCAL_JS, { method: "HEAD" });
-      pyodideAvailable = res.ok;
+      pyodideStatus = res.ok ? "ok" : "missing";
     } catch (_) {
-      pyodideAvailable = false;
+      return "unreachable"; // transient; don't cache so Run can retry after server starts
     }
-    return pyodideAvailable;
+    return pyodideStatus;
   }
 
   async function runPython() {
     const code = editorEl.value;
     try {
       if (!pyodideReady) {
-        const available = await checkPyodideAvailable();
-        if (!available) {
-          setOutput(
-            "⚠ Python runtime not found.\n" +
-            "Run on the laptop:\n\n    python setup_pyodide.py\n\nThen restart the sender.",
-            true
-          );
+        const status = await checkPyodideAvailable();
+        if (status !== "ok") {
+          setOutput(QRCore.pyodideProbeError(status), true);
           runBtn.disabled = false;
           return;
         }
@@ -427,7 +447,7 @@ const Runner = (function () {
     }
 
     window.addEventListener("message", onMsg);
-    previewFrame.hidden = false;
+    previewFrame.hidden = true;  // JS runs invisibly; only HTML needs the white preview
     previewFrame.srcdoc = iframeHtml;
     setTimeout(() => { if (!done) { window.removeEventListener("message", onMsg); runBtn.disabled = false; } }, 8000);
   }
@@ -440,5 +460,16 @@ const Runner = (function () {
     runBtn.disabled = false;
   }
 
-  return { open, closePanel, isSupported };
+  function init() {
+    buildPanel();
+    setLanguage("python");
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+
+  return { open, isSupported };
 })();

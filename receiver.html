@@ -26,8 +26,17 @@
   button:disabled { background: #555; cursor: default; }
   #cancel { background: #dc3545; }
   #cancel:disabled { background: #555; }
-  #run-code { background: #007acc; }
-  #run-code:disabled { background: #555; }
+  #open-compiler { background: #007acc; }
+  #open-compiler[hidden] { display: none; }
+  #tabs { display: flex; width: min(92vw, 420px); margin: 8px auto 10px; border-bottom: 1px solid #333; }
+  #tabs button { flex: 1; background: transparent; color: #888; border: 0; border-bottom: 3px solid transparent; padding: 8px 6px; font-size: 13px; letter-spacing: .05em; text-transform: uppercase; }
+  #tabs button.active { color: #00ffcc; border-bottom-color: #00ffcc; }
+  #tab-btn-history { position: relative; }
+  #tab-btn-history.has-new::after {
+    content: ""; position: absolute; top: 4px; right: 8px;
+    width: 8px; height: 8px; border-radius: 50%; background: #dc3545;
+  }
+  #tab-receive[hidden], #tab-compiler[hidden], #tab-history[hidden] { display: none; }
   canvas { display: none; }
 
   /* Modal */
@@ -53,7 +62,13 @@
 </style>
 </head>
 <body>
-  <h1>QR OPTICAL RECEIVER</h1>
+  <h1>QAre</h1>
+  <nav id="tabs" role="tablist">
+    <button id="tab-btn-receive" class="tab active" role="tab" aria-selected="true">Receive</button>
+    <button id="tab-btn-compiler" class="tab" role="tab" aria-selected="false">Compiler</button>
+    <button id="tab-btn-history" class="tab" role="tab" aria-selected="false">History</button>
+  </nav>
+  <div id="tab-receive" role="tabpanel">
   <p id="hint">Point the camera at the sender screen. Scan the META QR first, then the streaming DATA frames.</p>
   <div id="controls">
     <select id="cam" aria-label="Camera" disabled><option value="">Loading cameras…</option></select>
@@ -73,7 +88,7 @@
   <p id="diag">—</p>
   <div id="action-row">
     <button id="save" disabled>Save file</button>
-    <button id="run-code" disabled>▶ Run</button>
+    <button id="open-compiler" hidden>Open in Compiler</button>
     <button id="cancel" disabled>Cancel</button>
   </div>
 
@@ -88,12 +103,18 @@
     </div>
   </div>
 
-  <!-- Transfer history -->
-  <section id="history-section">
-    <h2>Transfer History</h2>
-    <p id="history-empty">No transfers yet.</p>
-    <ul id="history-list"></ul>
-  </section>
+  </div>
+
+  <div id="tab-compiler" role="tabpanel" hidden></div>
+
+  <div id="tab-history" role="tabpanel" hidden>
+    <!-- Transfer history -->
+    <section id="history-section">
+      <h2>Transfer History</h2>
+      <p id="history-empty">No transfers yet.</p>
+      <ul id="history-list"></ul>
+    </section>
+  </div>
 
   <script src="/receiver-core.js"></script>
   <script src="/runner.js"></script>

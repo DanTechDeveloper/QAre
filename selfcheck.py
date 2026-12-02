@@ -104,7 +104,6 @@ def run():
     sender.fps_frames = 0
     sender.measured_fps = 0.0
     sender.stream_after = None
-    sender.file_queue = []
     sender.stream_loop()
     assert 1 <= sender.root.delays[0] <= 250, sender.root.delays
     assert sender.stream_after == 1

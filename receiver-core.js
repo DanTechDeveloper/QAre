@@ -302,9 +302,45 @@
     return cams.map(({ deviceId, label }) => ({ deviceId, label }));
   }
 
+  function safeFilename(name, ext) {
+    let base = String(name == null ? "" : name).trim().split(/[\\/]/).pop() || "";
+    base = base.replace(/[\x00-\x1f<>:"|?*]/g, "_").replace(/^\.+|\.+$/g, "");
+    if (!base) return "scratch." + ext;
+    return /\.[^.]+$/.test(base) ? base : base + "." + ext;
+  }
+
+  function createDraftStore(starters, names) {
+    const code = {};
+    const file = {};
+    for (const lang of Object.keys(starters)) {
+      code[lang] = starters[lang];
+      file[lang] = names[lang] || "";
+    }
+    const known = (lang) => Object.prototype.hasOwnProperty.call(code, lang);
+    return {
+      save(lang, value) { if (known(lang)) code[lang] = value; },
+      codeFor(lang) { return code[lang] || ""; },
+      nameFor(lang) { return file[lang] || ""; },
+      setName(lang, value) { if (known(lang)) file[lang] = value; },
+      isEdited(lang) {
+        const value = code[lang] || "";
+        return Boolean(value.trim() && !Object.values(starters).includes(value));
+      },
+    };
+  }
+
+  function pyodideProbeError(kind) {
+    if (kind === "unreachable") {
+      return "⚠ Can't reach the Python runtime on the receiver server.\n" +
+        "Make sure the sender has Start Receiver / Hotspot ON, then reload this page.";
+    }
+    return "⚠ Python runtime not found.\n" +
+      "Run on the laptop:\n\n    python setup_pyodide.py\n\nThen restart the sender.";
+  }
+
   return {
     parseFrame, createSession, accept, assemble, decodeBase64, sha256Hex,
-    zlibDecompress,
+    zlibDecompress, safeFilename, createDraftStore, pyodideProbeError,
     computeScanRoi, nextTrackedRoi, boxFromLocation,
     buildResolutionOptions, normalizeCameraList,
   };

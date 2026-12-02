@@ -4,8 +4,14 @@
 "use strict";
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
 const zlib = require("node:zlib");
 const core = require("./receiver-core.js");
+
+function readSource(file) {
+  return fs.readFileSync(path.join(__dirname, file), "utf8");
+}
 
 // ── Helpers ──────────────────────────────────────────────────────────
 function sha(buf) {
@@ -559,6 +565,214 @@ test("assemble: throws on missing chunk 3 of 3", () => {
     const inflated = await core.zlibDecompress(assembled.bytes);
     assert.equal(Buffer.from(inflated).toString(), raw.toString(), "bytes must match");
     assert.equal(await core.sha256Hex(inflated), digest, "SHA must match original bytes");
+  });
+
+  // ══════════════════════════════════════════════════════════════════
+  // 12. safeFilename — download names must stay inside Downloads
+  // ══════════════════════════════════════════════════════════════════
+
+  await test("safeFilename: appends missing extension", () => {
+    assert.equal(core.safeFilename("hello", "py"), "hello.py");
+  });
+
+  await test("safeFilename: keeps an existing extension", () => {
+    assert.equal(core.safeFilename("hello.py", "py"), "hello.py");
+    assert.equal(core.safeFilename("archive.tar.gz", "gz"), "archive.tar.gz");
+  });
+
+  await test("safeFilename: strips directory components", () => {
+    assert.equal(core.safeFilename("../../etc/passwd", "py"), "passwd.py");
+    assert.equal(core.safeFilename("  a/b.py ", "py"), "b.py");
+    assert.equal(core.safeFilename("C:\\temp\\x.js", "js"), "x.js");
+  });
+
+  await test("safeFilename: replaces unsafe characters", () => {
+    assert.equal(core.safeFilename('bad:name?.js', "js"), "bad_name_.js");
+    assert.equal(core.safeFilename("a<b>c|d.py", "py"), "a_b_c_d.py");
+  });
+
+  await test("safeFilename: falls back for empty or dot-only names", () => {
+    assert.equal(core.safeFilename("", "html"), "scratch.html");
+    assert.equal(core.safeFilename("   ", "py"), "scratch.py");
+    assert.equal(core.safeFilename("..", "py"), "scratch.py");
+    assert.equal(core.safeFilename(null, "py"), "scratch.py");
+    assert.equal(core.safeFilename("name.", "py"), "name.py");
+  });
+
+  // ══════════════════════════════════════════════════════════════════
+  // 13. createDraftStore — each language keeps its own code + name
+  // ══════════════════════════════════════════════════════════════════
+
+  const starters = {
+    python: 'print("py")\n',
+    javascript: 'console.log("js");\n',
+    html: "<h1>html</h1>\n",
+  };
+  const scratch = {
+    python: "scratch.py",
+    javascript: "scratch.js",
+    html: "scratch.html",
+  };
+
+  await test("createDraftStore: starts with each language's default", () => {
+    const store = core.createDraftStore(starters, scratch);
+    assert.equal(store.codeFor("python"), starters.python);
+    assert.equal(store.codeFor("javascript"), starters.javascript);
+    assert.equal(store.codeFor("html"), starters.html);
+    assert.equal(store.nameFor("python"), "scratch.py");
+  });
+
+  await test("createDraftStore: saves drafts independently", () => {
+    const store = core.createDraftStore(starters, scratch);
+    store.save("python", "print(42)");
+    assert.equal(store.codeFor("python"), "print(42)");
+    assert.equal(store.codeFor("javascript"), starters.javascript, "JS default must survive a Python edit");
+    store.save(null, "ignored");
+    store.save("ruby", "ignored");
+    assert.equal(store.codeFor("ruby"), "");
+  });
+
+  await test("createDraftStore: names follow downloads per language", () => {
+    const store = core.createDraftStore(starters, scratch);
+    store.setName("python", "hello.py");
+    assert.equal(store.nameFor("python"), "hello.py");
+    assert.equal(store.nameFor("javascript"), "scratch.js");
+    store.setName("ruby", "x.rb");
+    assert.equal(store.nameFor("ruby"), "");
+  });
+
+  await test("createDraftStore: isEdited ignores defaults and blank text", () => {
+    const store = core.createDraftStore(starters, scratch);
+    assert.equal(store.isEdited("python"), false);
+    store.save("python", "print(42)");
+    assert.equal(store.isEdited("python"), true);
+    store.save("javascript", "   \n");
+    assert.equal(store.isEdited("javascript"), false);
+  });
+
+  // ══════════════════════════════════════════════════════════════════
+  // 14. UI structure — tabs, compiler, filename prompt
+  // ══════════════════════════════════════════════════════════════════
+
+  const html   = readSource("receiver.html");
+  const runner = readSource("runner.js");
+  const ui     = readSource("receiver-ui.js");
+
+  await test("UI: receiver.html has both tab panes", () => {
+    assert.ok(html.includes('id="tab-receive"'), "missing receive pane");
+    assert.ok(html.includes('id="tab-compiler"'), "missing compiler pane");
+    assert.ok(html.includes('id="tab-btn-compiler"'), "missing compiler tab button");
+  });
+
+  await test("UI: Run moved out of the receiver action row", () => {
+    assert.ok(!html.includes("run-code"), "stale #run-code button/CSS");
+    assert.ok(html.includes('id="open-compiler"'), "missing Open in Compiler button");
+  });
+
+  await test("UI: runner panel lives in the compiler tab", () => {
+    assert.ok(runner.includes('"tab-compiler"'), "panel not hosted by compiler tab");
+    assert.ok(!runner.includes("runner-close"), "close button should be gone");
+    assert.ok(!runner.includes("scrollIntoView"), "tab switch replaces scrolling");
+    assert.ok(runner.includes("safeFilename"), "download must sanitize names");
+    assert.ok(runner.includes("prompt("), "download must ask for a filename");
+    assert.ok(runner.includes("scratch."), "blank editor needs a fallback name");
+  });
+
+  await test("UI: compiler keeps per-language drafts", () => {
+    assert.ok(runner.includes("createDraftStore"), "runner must use the shared draft store");
+    assert.ok(!runner.includes("wasStarter"), "shared-value comparison must be gone");
+  });
+
+  await test("UI: JS sandbox never reveals the preview iframe", () => {
+    const start = runner.indexOf("function runJavaScript");
+    const end = runner.indexOf("function runHtml");
+    assert.ok(start !== -1 && end > start, "runJavaScript/runHtml must exist");
+    assert.ok(
+      !runner.slice(start, end).includes("previewFrame.hidden = false"),
+      "JS execution must stay hidden; only HTML uses the white preview"
+    );
+  });
+
+  await test("UI: receiver wires Open in Compiler", () => {
+    assert.ok(ui.includes("open-compiler"), "missing Open in Compiler wiring");
+    assert.ok(ui.includes("switchTab"), "missing tab switching");
+    assert.ok(!ui.includes("run-code"), "stale run-code reference");
+  });
+
+  await test("UI: receiver reports compressed transfers", () => {
+    assert.ok(ui.includes("compressed transfer"), "status should mention compression");
+  });
+
+  // ══════════════════════════════════════════════════════════════════
+  // 15. History tab — moved out of Receive, red dot for new transfers
+  // ══════════════════════════════════════════════════════════════════
+
+  await test("UI: receiver has a third History tab", () => {
+    assert.ok(html.includes('id="tab-btn-history"'), "missing History tab button");
+    assert.ok(html.includes('id="tab-history"'), "missing History pane");
+    assert.equal((html.match(/id="tab-btn-/g) || []).length, 3, "expected 3 tab buttons");
+  });
+
+  await test("UI: history section lives in the History pane", () => {
+    const receive  = html.indexOf('id="tab-receive"');
+    const compiler = html.indexOf('id="tab-compiler"');
+    const history  = html.indexOf('id="tab-history"');
+    const section  = html.indexOf('id="history-section"');
+    assert.ok(receive >= 0 && compiler > receive, "Receive/Compiler order broken");
+    assert.ok(history > compiler, "History pane must follow Compiler");
+    assert.ok(section > history, "history section must sit inside the History pane");
+  });
+
+  await test("UI: History tab has a red-dot badge", () => {
+    const start = html.indexOf("#tab-btn-history.has-new::after");
+    assert.ok(start !== -1, "missing History badge CSS");
+    const badge = html.slice(start, html.indexOf("}", start));
+    assert.ok(badge.includes("background: #dc3545"), "badge must be red");
+  });
+
+  await test("UI: saving marks the History tab", () => {
+    const start = ui.indexOf("function addHistory");
+    const end = ui.indexOf("function renderHistory");
+    assert.ok(start !== -1 && end > start, "addHistory/renderHistory missing");
+    assert.ok(
+      ui.slice(start, end).includes('classList.add("has-new")'),
+      "saving a transfer must mark the History tab"
+    );
+  });
+
+  await test("UI: opening History clears the dot", () => {
+    const start = ui.indexOf("function switchTab");
+    const end = ui.indexOf("window.QAreTabs");
+    assert.ok(start !== -1 && end > start, "switchTab missing");
+    assert.ok(
+      ui.slice(start, end).includes('classList.remove("has-new")'),
+      "opening History must clear the dot"
+    );
+  });
+
+  await test("UI: all three panes wired", () => {
+    assert.ok(ui.includes('getElementById("tab-history")'), "missing History pane ref");
+    assert.ok(ui.includes('getElementById("tab-btn-history")'), "missing History button ref");
+  });
+
+  // ══════════════════════════════════════════════════════════════════
+  // 16. Pyodide probe errors — don't blame setup when server is down
+  // ══════════════════════════════════════════════════════════════════
+
+  await test("pyodideProbeError: unreachable points at receiver server", () => {
+    const msg = core.pyodideProbeError("unreachable");
+    assert.ok(/receiver|start receiver|reload/i.test(msg), msg);
+    assert.ok(!/setup_pyodide\.py/i.test(msg), "should not blame missing install");
+  });
+
+  await test("pyodideProbeError: missing points at setup_pyodide.py", () => {
+    const msg = core.pyodideProbeError("missing");
+    assert.ok(/setup_pyodide\.py/.test(msg), msg);
+  });
+
+  await test("UI: runner distinguishes unreachable Pyodide runtime", () => {
+    assert.ok(runner.includes("pyodideProbeError"), "runner must use shared probe message");
+    assert.ok(runner.includes("unreachable"), "runner must report unreachable server");
   });
 
   // ══════════════════════════════════════════════════════════════════
