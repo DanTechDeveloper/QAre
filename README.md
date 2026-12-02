@@ -10,7 +10,7 @@
   - JS self‑check: `node receiver.test.js`  
 - **After any change** to frame format, QR rendering, or receiver logic, rerun both self‑checks.
 
-**# Offline file transfer via Tkinter desktop app (`main.py`) looping QR frames, and a phone browser served over a self‑signed HTTPS hotspot that reassembles the frames. No build step, pip‑only dependencies.
+# Offline file transfer via Tkinter desktop app (`main.py`) looping QR frames, and a phone browser served over a self‑signed HTTPS hotspot that reassembles the frames. No build step, pip‑only dependencies.
 ## Run
 
 - Start sender (needs display, Linux + NetworkManager): `.venv/bin/python main.py`  
