@@ -1,0 +1,6 @@
+{
+    "python.defaultInterpreterPath": "/opt/lampp/htdocs/QAre/.venv/bin/python3",
+    "code-runner.executorMap": {
+        "python": "/opt/lampp/htdocs/QAre/.venv/bin/python3 -u"
+    }
+}

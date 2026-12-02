@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QAre Receiver</title>
+<style>
+  body { margin: 0; font-family: Arial, sans-serif; background: #1e1e1e; color: #ddd; text-align: center; }
+  h1 { color: #00ffcc; font-size: 20px; margin: 14px 0 4px; }
+  #hint { font-size: 13px; color: #aaa; margin: 0 12px 10px; }
+  #controls { display: flex; gap: 6px; width: min(92vw, 420px); margin: 0 auto 8px; }
+  #controls select { flex: 1; min-width: 0; background: #2b2b2b; color: #ddd; border: 1px solid #444; padding: 6px; font-size: 13px; }
+  #refocus { padding: 6px 10px; font-size: 13px; background: #2b2b2b; color: #00ffcc; border: 1px solid #00ffcc; }
+  #focusRow { display: flex; align-items: center; gap: 8px; width: min(92vw, 420px); margin: 0 auto 8px; font-size: 12px; color: #aaa; }
+  #focusRow[hidden] { display: none; }
+  #focusSlider { flex: 1; }
+  #view { position: relative; width: min(92vw, 420px); margin: 0 auto; aspect-ratio: 1; background: #000; border: 2px solid #00ffcc; }
+  video { width: 100%; height: 100%; object-fit: cover; }
+  #target { position: absolute; inset: 12%; border: 2px dashed rgba(0,255,204,.7); pointer-events: none; }
+  #meta { margin: 12px auto 4px; font-size: 14px; min-height: 20px; }
+  progress { width: min(92vw, 420px); height: 14px; }
+  #status { font-size: 13px; color: #ffcc00; min-height: 36px; padding: 0 12px; }
+  #diag { font-size: 12px; color: #888; min-height: 16px; margin: 0 0 6px; }
+  #action-row { display: flex; gap: 8px; justify-content: center; margin: 4px 0 10px; flex-wrap: wrap; }
+  button { font-size: 15px; padding: 10px 24px; background: #28a745; color: #fff; border: 0; cursor: pointer; }
+  button:disabled { background: #555; cursor: default; }
+  #cancel { background: #dc3545; }
+  #cancel:disabled { background: #555; }
+  #run-code { background: #007acc; }
+  #run-code:disabled { background: #555; }
+  canvas { display: none; }
+
+  /* Modal */
+  #modal-backdrop { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.7); z-index: 100; align-items: center; justify-content: center; }
+  #modal-backdrop.open { display: flex; }
+  #modal { background: #2b2b2b; border: 1px solid #555; padding: 24px 20px 18px; width: min(88vw, 320px); border-radius: 4px; }
+  #modal p { margin: 0 0 18px; font-size: 15px; color: #ddd; }
+  #modal-actions { display: flex; gap: 10px; justify-content: center; }
+  #modal-actions button { font-size: 14px; padding: 8px 20px; }
+  #modal-confirm { background: #dc3545; }
+  #modal-cancel-btn { background: #444; }
+
+  /* History */
+  #history-section { width: min(92vw, 420px); margin: 10px auto 20px; text-align: left; }
+  #history-section h2 { font-size: 13px; color: #aaa; margin: 0 0 6px; text-transform: uppercase; letter-spacing: .05em; border-bottom: 1px solid #333; padding-bottom: 4px; }
+  #history-list { list-style: none; margin: 0; padding: 0; }
+  #history-list li { display: flex; align-items: center; justify-content: space-between; padding: 6px 4px; border-bottom: 1px solid #2a2a2a; font-size: 13px; gap: 8px; }
+  #history-list li:last-child { border-bottom: none; }
+  .hist-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #ddd; }
+  .hist-meta { color: #888; font-size: 11px; white-space: nowrap; }
+  .hist-dl { font-size: 12px; padding: 3px 10px; background: #007acc; color: #fff; border: 0; cursor: pointer; white-space: nowrap; }
+  #history-empty { font-size: 12px; color: #555; padding: 4px; }
+</style>
+</head>
+<body>
+  <h1>QR OPTICAL RECEIVER</h1>
+  <p id="hint">Point the camera at the sender screen. Scan the META QR first, then the streaming DATA frames.</p>
+  <div id="controls">
+    <select id="cam" aria-label="Camera" disabled><option value="">Loading cameras…</option></select>
+    <select id="res" aria-label="Resolution" disabled><option value="1280x720">720p (1280x720)</option></select>
+    <button id="refocus" type="button" hidden>AF</button>
+  </div>
+  <div id="focusRow" hidden>
+    <label for="focusSlider">Focus</label>
+    <input id="focusSlider" type="range" min="0" max="1" step="0.01" value="0">
+    <span id="focusModeLabel">Auto</span>
+  </div>
+  <div id="view"><video id="video" playsinline muted autoplay></video><div id="target"></div></div>
+  <canvas id="canvas"></canvas>
+  <div id="meta">No metadata scanned</div>
+  <progress id="bar" value="0" max="1"></progress>
+  <p id="status">Starting camera…</p>
+  <p id="diag">—</p>
+  <div id="action-row">
+    <button id="save" disabled>Save file</button>
+    <button id="run-code" disabled>▶ Run</button>
+    <button id="cancel" disabled>Cancel</button>
+  </div>
+
+  <!-- Confirmation modal -->
+  <div id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-msg">
+    <div id="modal">
+      <p id="modal-msg">Cancel the current transfer? All received chunks will be cleared.</p>
+      <div id="modal-actions">
+        <button id="modal-confirm">Yes, cancel</button>
+        <button id="modal-cancel-btn">Keep scanning</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Transfer history -->
+  <section id="history-section">
+    <h2>Transfer History</h2>
+    <p id="history-empty">No transfers yet.</p>
+    <ul id="history-list"></ul>
+  </section>
+
+  <script src="/receiver-core.js"></script>
+  <script src="/runner.js"></script>
+  <script src="/receiver-ui.js"></script>
+</body>
+</html>
